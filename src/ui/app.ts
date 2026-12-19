@@ -106,8 +106,23 @@ import {
   RELICS,
 } from '../data/relics';
 import type { ResearchNodeId } from '../data/research';
+import {
+  ASSET_MANIFEST,
+  getCompanionAssetId,
+  getHeroAssetId,
+  preloadAssets,
+} from '../assets/manifest';
 import { SKILL_MAP, SKILLS } from '../data/skills';
 import { renderBattleCanvas } from './battleCanvas';
+import {
+  renderActionSvg,
+  renderCurrencySvg,
+  renderNavSvg,
+  renderRelicSlotSvg,
+  renderResearchSvg,
+  renderSkillSvg,
+  renderSlotSvg,
+} from './icons';
 import { sfx } from './sfx';
 
 type TabId = 'equip' | 'gacha' | 'dungeons' | 'growth' | 'detail';
@@ -127,12 +142,6 @@ function escapeHtml(text: string): string {
 function formatDiff(val: number, suffix = ''): string {
   if (val > 0) return `<span class="diff-up">+${formatNumber(val)}${suffix}</span>`;
   if (val < 0) return `<span class="diff-down">-${formatNumber(Math.abs(val))}${suffix}</span>`;
-  return `<span class="diff-flat">±0</span>`;
-}
-
-function formatFloatDiff(val: number): string {
-  if (val > 0.0005) return `<span class="diff-up">+${val.toFixed(2)}</span>`;
-  if (val < -0.0005) return `<span class="diff-down">${val.toFixed(2)}</span>`;
   return `<span class="diff-flat">±0</span>`;
 }
 
@@ -190,6 +199,7 @@ export class GameApp {
       applyOfflineRewards(this.state, now);
     }
     sfx.setEnabled(this.state.settings.sfxEnabled);
+    preloadAssets();
     this.persist();
     this.mountShell();
     this.renderUI();
@@ -211,6 +221,29 @@ export class GameApp {
     this.toastMsg = msg;
     this.toastTimer = 2.2;
     this.renderToast();
+  }
+
+  private resetMainScroll(): void {
+    const main = this.root.querySelector<HTMLElement>('#main-content');
+    if (main) main.scrollTop = 0;
+  }
+
+  private spawnLampFloat(text: string | null, withBurst = true): void {
+    const layer = this.root.querySelector<HTMLElement>('[data-role="lamp-float-layer"]');
+    if (!layer) return;
+    if (withBurst) {
+      const ring = document.createElement('div');
+      ring.className = 'lamp-burst-ring';
+      layer.appendChild(ring);
+      window.setTimeout(() => ring.remove(), 600);
+    }
+    if (text) {
+      const label = document.createElement('div');
+      label.className = 'lamp-float-text';
+      label.textContent = text;
+      layer.appendChild(label);
+      window.setTimeout(() => label.remove(), 1000);
+    }
   }
 
   private mountShell(): void {
@@ -275,6 +308,7 @@ export class GameApp {
             this.activeTab = tab;
             this.inspectedSlot = null;
             this.renderUI();
+            this.resetMainScroll();
           }
           break;
         }
@@ -283,6 +317,7 @@ export class GameApp {
           if (b) {
             this.gachaBanner = b;
             this.renderMainContent();
+            this.resetMainScroll();
           }
           break;
         }
@@ -291,6 +326,7 @@ export class GameApp {
           if (st) {
             this.growthSubTab = st;
             this.renderMainContent();
+            this.resetMainScroll();
           }
           break;
         }
@@ -299,6 +335,7 @@ export class GameApp {
           if (st) {
             this.detailSubTab = st;
             this.renderMainContent();
+            this.resetMainScroll();
           }
           break;
         }
@@ -320,7 +357,7 @@ export class GameApp {
           if (claimed) {
             sfx.playReward();
             this.showToast(
-              `任務達成！ 🪔+${claimed.lamps} 💎+${claimed.gems} 🏺+5 ⛏️+6`,
+              `任務達成！ ランプ+${claimed.lamps} ダイヤ+${claimed.gems} 欠片+5 鉱石+6`,
             );
             this.persist();
             this.renderUI();
@@ -336,6 +373,7 @@ export class GameApp {
             sfx.playLampDrop(item.rarity);
             this.persist();
             this.renderUI();
+            this.spawnLampFloat(`[${item.rarity}] ${item.name}`, true);
           }
           break;
         }
@@ -395,6 +433,11 @@ export class GameApp {
             this.showToast(msg);
             this.persist();
             this.renderUI();
+            if (res.goldGained > 0) {
+              this.spawnLampFloat(`+${formatNumber(res.goldGained)}G / +${res.expGained}EXP`, true);
+            } else {
+              this.spawnLampFloat('装備更新!', true);
+            }
           }
           break;
         }
@@ -406,6 +449,7 @@ export class GameApp {
             this.showToast(`売却 +${formatNumber(res.goldGained)}G / +${res.expGained}EXP`);
             this.persist();
             this.renderUI();
+            this.spawnLampFloat(`+${formatNumber(res.goldGained)}G / +${res.expGained}EXP`, true);
           }
           break;
         }
@@ -719,6 +763,10 @@ export class GameApp {
             this.renderTopBar();
             this.renderMissionBar();
             this.updateLampLiveWidgets();
+            this.spawnLampFloat(
+              `+${formatNumber(res.sellResult.goldGained)}G / +${res.sellResult.expGained}EXP`,
+              true,
+            );
           }
         }
       }
@@ -783,19 +831,46 @@ export class GameApp {
     const expPct = Math.min(100, Math.round((this.state.playerExp / reqExp) * 100));
     expFill.style.width = `${expPct}%`;
 
-    topBar.innerHTML = `
-      <div class="player-badge">
-        <span class="lv-pill" data-testid="player-level">${job.icon} Lv.${this.state.playerLevel}</span>
-        <div class="power-block">
-          <span class="power-label">${escapeHtml(job.name)} · 戦力</span>
-          <span class="power-value" data-testid="player-power">${formatNumber(stats.power)}</span>
+    const heroAsset = ASSET_MANIFEST[getHeroAssetId(job.branch)];
+    if (topBar.dataset.heroSrc !== heroAsset.src) {
+      topBar.dataset.heroSrc = heroAsset.src;
+      topBar.innerHTML = `
+        <div class="player-badge">
+          <div class="hero-avatar-frame">
+            <img
+              class="hero-avatar-img"
+              src="${heroAsset.src}"
+              alt="${escapeHtml(job.name)}"
+              data-testid="hero-avatar-img"
+            />
+            <span class="lv-pill" data-testid="player-level">Lv.${this.state.playerLevel}</span>
+          </div>
+          <div class="power-block">
+            <span class="power-label" data-role="top-job-label">${escapeHtml(job.name)} · 総合戦力</span>
+            <span class="power-ribbon">
+              ${renderActionSvg('sword', 12)}
+              <span class="power-value" data-testid="player-power">${formatNumber(stats.power)}</span>
+            </span>
+          </div>
         </div>
-      </div>
-      <div class="currency-row">
-        <span class="curr-chip gold" data-testid="gold-value">🪙 ${formatNumber(this.state.gold)}</span>
-        <span class="curr-chip gem" data-testid="gem-value">💎 ${formatNumber(this.state.gems)}</span>
-      </div>
-    `;
+        <div class="currency-row">
+          <span class="curr-chip gold" data-testid="gold-value">${renderCurrencySvg('gold', 15)}<span data-role="gold-num">${formatNumber(this.state.gold)}</span></span>
+          <span class="curr-chip gem" data-testid="gem-value">${renderCurrencySvg('gem', 15)}<span data-role="gem-num">${formatNumber(this.state.gems)}</span></span>
+        </div>
+      `;
+      return;
+    }
+
+    const lvEl = topBar.querySelector<HTMLElement>('[data-testid="player-level"]');
+    if (lvEl) lvEl.textContent = `Lv.${this.state.playerLevel}`;
+    const jobEl = topBar.querySelector<HTMLElement>('[data-role="top-job-label"]');
+    if (jobEl) jobEl.textContent = `${job.name} · 総合戦力`;
+    const pwrEl = topBar.querySelector<HTMLElement>('[data-testid="player-power"]');
+    if (pwrEl) pwrEl.textContent = formatNumber(stats.power);
+    const goldEl = topBar.querySelector<HTMLElement>('[data-role="gold-num"]');
+    if (goldEl) goldEl.textContent = formatNumber(this.state.gold);
+    const gemEl = topBar.querySelector<HTMLElement>('[data-role="gem-num"]');
+    if (gemEl) gemEl.textContent = formatNumber(this.state.gems);
   }
 
   private renderHud(): void {
@@ -814,7 +889,7 @@ export class GameApp {
       <span class="stage-pill" data-testid="stage-label">ステージ ${stageStr} · ${phaseLabel}</span>
       ${
         !c.isBossFight
-          ? `<button class="boss-btn" data-action="challenge-boss" data-testid="boss-btn">⚔️ ボス挑戦</button>`
+          ? `<button class="boss-btn" data-action="challenge-boss" data-testid="boss-btn">${renderActionSvg('sword', 13)} ボス挑戦</button>`
           : ''
       }
     `;
@@ -829,7 +904,7 @@ export class GameApp {
       .map((i) => {
         const sid = this.state.skills.equippedIds[i];
         if (!sid) {
-          return `<button class="skill-slot-btn empty" disabled data-testid="skill-slot-${i}"><span style="font-size:10px; color:#64748b">空</span></button>`;
+          return `<button class="skill-slot-btn empty" disabled data-testid="skill-slot-${i}"><span style="font-size:10px; color:#a899bd">空</span></button>`;
         }
         const def = SKILL_MAP[sid];
         const owned = this.state.skills.owned[sid];
@@ -844,16 +919,16 @@ export class GameApp {
 
         return `
           <button
-            class="skill-slot-btn ${ready ? 'ready' : ''}"
+            class="skill-slot-btn ${ready ? 'ready' : 'on-cd'}"
             style="border-color:${rMeta.color}; background:${rMeta.bgColor}"
             data-action="cast-skill-slot"
             data-slot="${i}"
             data-testid="skill-slot-${i}"
           >
-            <span class="skill-slot-icon">${def.icon}</span>
+            <span class="skill-slot-icon">${renderSkillSvg(def.effectKind, 22)}</span>
             <span class="skill-slot-lv">Lv.${owned.level}</span>
             ${pct > 0 ? `<span class="skill-cd-mask" style="height:${pct}%"></span>` : ''}
-            ${cd > 0.05 ? `<span class="skill-cd-text">${cd.toFixed(1)}</span>` : ''}
+            ${cd > 0.05 ? `<span class="skill-cd-text">${cd.toFixed(1)}s</span>` : ''}
           </button>
         `;
       })
@@ -891,8 +966,8 @@ export class GameApp {
           <span class="mission-text">${escapeHtml(def.title)} (${m.current}/${m.target})</span>
         </div>
         <div class="mission-right">
-          <span>🪔${def.rewardLamps}</span>
-          <span>💎${def.rewardGems}</span>
+          <span style="display:inline-flex; align-items:center; gap:2px">${renderCurrencySvg('lamp', 13)}${def.rewardLamps}</span>
+          <span style="display:inline-flex; align-items:center; gap:2px">${renderCurrencySvg('gem', 13)}${def.rewardGems}</span>
         </div>
       </button>
     `;
@@ -901,7 +976,7 @@ export class GameApp {
   private updateLampLiveWidgets(): void {
     const badge = this.root.querySelector<HTMLElement>('[data-testid="lamp-count"]');
     if (badge) {
-      badge.textContent = `🪔 残 ${formatNumber(this.state.lamps)}`;
+      badge.innerHTML = `${renderCurrencySvg('lamp', 14)}<span>残 ${formatNumber(this.state.lamps)}</span>`;
     }
     const rubBtn = this.root.querySelector<HTMLButtonElement>('[data-testid="rub-lamp-btn"]');
     if (rubBtn) {
@@ -915,20 +990,20 @@ export class GameApp {
       const tag = lvBtn.querySelector<HTMLElement>('[data-role="lamp-lv-tag"]');
       if (tag) {
         tag.textContent = nextCost === null ? 'MAX' : canUpgrade ? '▲強化可' : '確率/強化';
-        tag.style.color = canUpgrade ? '#facc15' : '#94a3b8';
+        tag.style.color = canUpgrade ? '#fef08a' : '#cbbdd9';
       }
     }
     const autoLog = this.root.querySelector<HTMLElement>('[data-testid="auto-log-strip"]');
     if (autoLog) {
       if (this.state.autoLamp.enabled || this.autoSession.soldCount > 0) {
         autoLog.innerHTML = `
-          <span>${this.state.autoLamp.enabled ? '🔄 オート開封中' : '自動売却ログ'}: ${this.autoSession.soldCount}個</span>
+          <span>${this.state.autoLamp.enabled ? 'オート開封中' : '自動売却ログ'}: ${this.autoSession.soldCount}個</span>
           <span style="color:#fde68a">+${formatNumber(this.autoSession.goldGained)}G / +${formatNumber(this.autoSession.expGained)}EXP</span>
         `;
       } else {
         autoLog.innerHTML = `
           <span>累計開封: ${formatNumber(this.state.totalLampsOpened)}回</span>
-          <span>討伐: ${formatNumber(this.state.combat.killsTotal)}体 · ⛏️${formatNumber(this.state.research.ore)}</span>
+          <span style="display:inline-flex; align-items:center; gap:4px">討伐 ${formatNumber(this.state.combat.killsTotal)} · ${renderCurrencySvg('ore', 12)}${formatNumber(this.state.research.ore)}</span>
         `;
       }
     }
@@ -948,23 +1023,24 @@ export class GameApp {
         if (!item) {
           return `
             <button class="slot-card" data-action="inspect-slot" data-slot="${slot}" data-testid="slot-${slot}">
-              <span class="slot-rarity" style="color:#64748b">未装備</span>
-              <span class="slot-icon">${slotMeta.icon}</span>
+              <span class="slot-rarity" style="color:#a899bd">未装備</span>
+              <span class="slot-icon">${renderSlotSvg(slot, 24)}</span>
               <span class="slot-meta">${slotMeta.label}</span>
             </button>
           `;
         }
         const rMeta = RARITY_META[item.rarity];
+        const isShimmer = rarityRank(item.rarity) >= 5;
         return `
           <button
-            class="slot-card"
+            class="slot-card ${isShimmer ? 'shimmer-card' : ''}"
             data-action="inspect-slot"
             data-slot="${slot}"
             data-testid="slot-${slot}"
             style="border-color:${rMeta.color}; background:${rMeta.bgColor}"
           >
             <span class="slot-rarity" style="color:${rMeta.color}">${rMeta.label}</span>
-            <span class="slot-icon">${slotMeta.icon}</span>
+            <span class="slot-icon">${renderSlotSvg(slot, 24)}</span>
             <span class="slot-meta">Lv.${item.level}</span>
           </button>
         `;
@@ -974,55 +1050,63 @@ export class GameApp {
       const filterCount = this.state.lampFilter.excludedSubStats.length;
 
       main.innerHTML = `
-        <div class="slots-grid" data-testid="slots-grid">${slotsHtml}</div>
-        <section class="lamp-zone">
-          <div class="lamp-controls-top">
-            <button
-              class="lamp-lv-btn ${canUpgrade ? 'ready' : ''}"
-              data-action="open-lamp-modal"
-              data-testid="lamp-lv-btn"
-            >
-              <span>ランプ Lv.${this.state.lampLevel}</span>
-              <span data-role="lamp-lv-tag" style="color:${canUpgrade ? '#facc15' : '#94a3b8'}">${
-                nextCost === null ? 'MAX' : canUpgrade ? '▲強化可' : '確率/強化'
-              }</span>
-            </button>
-            <span class="lamp-count-badge" data-testid="lamp-count">🪔 残 ${formatNumber(this.state.lamps)}</span>
-          </div>
+        <div class="equip-screen-layout">
+          <div class="slots-grid" data-testid="slots-grid">${slotsHtml}</div>
+          <section class="lamp-zone">
+            <div class="lamp-controls-top">
+              <button
+                class="lamp-lv-btn ${canUpgrade ? 'ready' : ''}"
+                data-action="open-lamp-modal"
+                data-testid="lamp-lv-btn"
+              >
+                <span>ランプ Lv.${this.state.lampLevel}</span>
+                <span data-role="lamp-lv-tag" style="color:${canUpgrade ? '#fef08a' : '#cbbdd9'}">${
+                  nextCost === null ? 'MAX' : canUpgrade ? '▲強化可' : '確率/強化'
+                }</span>
+              </button>
+              <span class="lamp-count-badge" data-testid="lamp-count">${renderCurrencySvg('lamp', 14)}<span>残 ${formatNumber(this.state.lamps)}</span></span>
+            </div>
 
-          <div class="lamp-action-deck">
-            <button
-              class="lamp-side-btn ${autoRunning ? 'running' : 'auto-idle'}"
-              data-action="toggle-auto-lamp"
-              data-testid="auto-lamp-toggle-btn"
-              ${!autoRunning && this.state.lamps <= 0 ? 'disabled' : ''}
-            >
-              <span style="font-size:15px">${autoRunning ? '■' : '▶'}</span>
-              <span>${autoRunning ? '停止' : 'オート'}</span>
-            </button>
+            <div class="lamp-action-deck">
+              <button
+                class="lamp-side-btn ${autoRunning ? 'running' : 'auto-idle'}"
+                data-action="toggle-auto-lamp"
+                data-testid="auto-lamp-toggle-btn"
+                ${!autoRunning && this.state.lamps <= 0 ? 'disabled' : ''}
+              >
+                <span>${renderActionSvg(autoRunning ? 'stop' : 'play', 18)}</span>
+                <span>${autoRunning ? '停止' : 'オート'}</span>
+              </button>
 
-            <button
-              class="lamp-rub-btn"
-              data-action="rub-lamp"
-              data-testid="rub-lamp-btn"
-              ${this.state.lamps <= 0 ? 'disabled' : ''}
-            >
-              <span class="lamp-rub-icon">🪔</span>
-              <span class="lamp-rub-text">ランプを磨く</span>
-            </button>
+              <button
+                class="lamp-rub-btn"
+                data-action="rub-lamp"
+                data-testid="rub-lamp-btn"
+                ${this.state.lamps <= 0 ? 'disabled' : ''}
+              >
+                <img
+                  class="lamp-hero-img"
+                  src="${ASSET_MANIFEST.lamp_magic.src}"
+                  alt="魔法のランプ"
+                  data-testid="lamp-hero-img"
+                />
+                <span class="lamp-rub-text">ランプを磨く</span>
+              </button>
 
-            <button
-              class="lamp-side-btn"
-              data-action="open-auto-modal"
-              data-testid="auto-lamp-config-btn"
-            >
-              <span style="font-size:15px">⚙️</span>
-              <span>条件${filterCount > 0 ? `(除${filterCount})` : ''}</span>
-            </button>
-          </div>
+              <button
+                class="lamp-side-btn"
+                data-action="open-auto-modal"
+                data-testid="auto-lamp-config-btn"
+              >
+                <span>${renderActionSvg('gear', 18)}</span>
+                <span>条件${filterCount > 0 ? `(除${filterCount})` : ''}</span>
+              </button>
+            </div>
 
-          <div class="auto-log-strip" data-testid="auto-log-strip"></div>
-        </section>
+            <div class="auto-log-strip" data-testid="auto-log-strip"></div>
+            <div class="lamp-float-layer" data-role="lamp-float-layer"></div>
+          </section>
+        </div>
       `;
       this.updateLampLiveWidgets();
       return;
@@ -1044,9 +1128,23 @@ export class GameApp {
 
       const formatCostLabel = (count: GachaPullCount) => {
         const c = getGachaPullCost(this.state, banner, count);
-        if (c.ticketsUsed > 0 && c.gemsUsed > 0) return `🎫${c.ticketsUsed}+💎${c.gemsUsed}`;
-        if (c.ticketsUsed > 0) return `🎫 ${c.ticketsUsed}枚`;
-        return `💎 ${c.gemsUsed}`;
+        if (c.ticketsUsed > 0 && c.gemsUsed > 0) {
+          return `<span style="display:inline-flex;align-items:center;gap:2px">${renderCurrencySvg('ticket', 12)}${c.ticketsUsed}+${renderCurrencySvg('gem', 12)}${c.gemsUsed}</span>`;
+        }
+        if (c.ticketsUsed > 0) {
+          return `<span style="display:inline-flex;align-items:center;gap:2px">${renderCurrencySvg('ticket', 12)}${c.ticketsUsed}枚</span>`;
+        }
+        return `<span style="display:inline-flex;align-items:center;gap:2px">${renderCurrencySvg('gem', 12)}${c.gemsUsed}</span>`;
+      };
+
+      const renderItemVisual = (id: string, thumbSize: 'sm' | 'md') => {
+        if (isSkill) {
+          const def = SKILL_MAP[id];
+          return def ? renderSkillSvg(def.effectKind, thumbSize === 'sm' ? 22 : 26) : '';
+        }
+        const assetId = getCompanionAssetId(id);
+        const cls = thumbSize === 'sm' ? 'equipped-thumb-img' : 'coll-thumb-img';
+        return `<img class="${cls}" src="${ASSET_MANIFEST[assetId].src}" alt="${escapeHtml(COMPANION_MAP[id]?.name ?? id)}" data-pal-asset="${assetId}" />`;
       };
 
       // 編成中5枠スロットからも詳細インスペクト可能
@@ -1054,7 +1152,7 @@ export class GameApp {
         .map((i) => {
           const id = sys.equippedIds[i];
           if (!id) {
-            return `<div class="equipped-mini"><span style="color:#64748b">枠${i + 1}</span></div>`;
+            return `<div class="equipped-mini"><span style="color:#a899bd">枠${i + 1}</span></div>`;
           }
           const def = isSkill ? SKILL_MAP[id] : COMPANION_MAP[id];
           const owned = sys.owned[id];
@@ -1069,8 +1167,8 @@ export class GameApp {
               data-id="${id}"
               data-testid="equipped-${banner}-${i}"
             >
-              <span style="font-size:17px">${def.icon}</span>
-              <span style="font-size:9px; color:${rMeta.color}">Lv.${owned.level}</span>
+              ${renderItemVisual(id, 'sm')}
+              <span style="font-size:9px; color:${rMeta.color}; font-weight:900">Lv.${owned.level}</span>
             </button>
           `;
         })
@@ -1082,6 +1180,7 @@ export class GameApp {
           const owned = sys.owned[def.id];
           const rMeta = RARITY_META[def.rarity];
           const isEq = sys.equippedIds.includes(def.id);
+          const isHigh = rarityRank(def.rarity) >= 5;
           if (!owned) {
             return `
               <button
@@ -1092,8 +1191,8 @@ export class GameApp {
                 data-id="${def.id}"
                 data-testid="coll-${def.id}"
               >
-                <span style="color:${rMeta.color}; font-weight:800">${rMeta.label}</span>
-                <span style="font-size:18px">${def.icon}</span>
+                <span style="color:${rMeta.color}; font-weight:900">${rMeta.label}</span>
+                ${renderItemVisual(def.id, 'md')}
                 <span style="text-align:center; line-height:1.1">${escapeHtml(def.name)}</span>
               </button>
             `;
@@ -1102,7 +1201,7 @@ export class GameApp {
           const readyUp = owned.shards >= reqShards;
           return `
             <button
-              class="coll-card ${isEq ? 'equipped' : ''}"
+              class="coll-card ${isEq ? 'equipped' : ''} ${isHigh ? 'shimmer-card' : ''}"
               style="border-color:${rMeta.color}; background:${rMeta.bgColor}"
               data-action="inspect-collection"
               data-banner="${banner}"
@@ -1110,36 +1209,54 @@ export class GameApp {
               data-testid="coll-${def.id}"
             >
               ${isEq ? '<span class="coll-eq-badge">編成</span>' : ''}
-              <span style="color:${rMeta.color}; font-weight:800">${rMeta.label} Lv.${owned.level}</span>
-              <span style="font-size:18px">${def.icon}</span>
+              <span style="color:${rMeta.color}; font-weight:900">${rMeta.label} Lv.${owned.level}</span>
+              ${renderItemVisual(def.id, 'md')}
               <span style="text-align:center; line-height:1.1">${escapeHtml(def.name)}</span>
-              <span style="color:${readyUp ? '#fde047' : '#cbd5e1'}">${owned.shards}/${reqShards}</span>
+              <span style="color:${readyUp ? '#fde047' : '#e2d7f0'}">${owned.shards}/${reqShards}</span>
             </button>
           `;
         })
         .join('');
 
       const canUpgradeAny = hasUpgradeableCollection(this.state, banner);
+      const summonHeroVisual = isSkill
+        ? `<div class="gacha-hero-icons">
+            ${renderSkillSvg('meteor', 28)}
+            ${renderSkillSvg('thunder', 28)}
+            ${renderSkillSvg('freeze_stun', 26)}
+          </div>`
+        : `<div class="gacha-hero-icons">
+            <img class="gacha-hero-sprite" src="${ASSET_MANIFEST.pal_chick.src}" alt="ヒヨコ" data-testid="banner-pal-chick" />
+            <img class="gacha-hero-sprite" src="${ASSET_MANIFEST.pal_fox.src}" alt="キツネ" data-testid="banner-pal-fox" />
+            <img class="gacha-hero-sprite" src="${ASSET_MANIFEST.pal_bear.src}" alt="クマ" data-testid="banner-pal-bear" />
+            <img class="gacha-hero-sprite" src="${ASSET_MANIFEST.pal_dragon.src}" alt="星龍" data-testid="banner-pal-dragon" />
+          </div>`;
 
       main.innerHTML = `
         <div class="subtab-row" data-testid="gacha-panel">
           <button class="subtab-btn ${isSkill ? 'active' : ''}" data-action="gacha-banner" data-banner="skill" data-testid="subtab-skill">
-            ✨ 技能 (券${this.state.skills.tickets})
+            ${renderNavSvg('gacha', 15)} 技能 (券${this.state.skills.tickets})
           </button>
           <button class="subtab-btn ${!isSkill ? 'active' : ''}" data-action="gacha-banner" data-banner="companion" data-testid="subtab-companion">
-            🐾 仲間 (券${this.state.companions.tickets})
+            ${renderActionSvg('paw', 15)} 仲間 (券${this.state.companions.tickets})
           </button>
         </div>
 
         <div class="gacha-card">
-          <div class="gacha-head">
-            <span>${isSkill ? '✨ 技能召喚' : '🐾 仲間召喚'} Lv.${sys.gacha.level}/${maxLv}</span>
-            <button class="close-btn" style="padding:3px 8px; font-size:10px" data-action="open-gacha-rates" data-testid="gacha-rates-btn">確率/天井</button>
+          <div class="gacha-summon-hero">
+            <div style="z-index:2">
+              <div class="gacha-head">${isSkill ? '技能召喚陣' : '仲間召喚陣'} Lv.${sys.gacha.level}/${maxLv}</div>
+              <div style="font-size:10px; color:#e9d5ff">${
+                pityRemain !== null ? `UR天井まで残 ${pityRemain}回` : 'UR確定天井: Lv13で解禁'
+              }</div>
+            </div>
+            ${summonHeroVisual}
+            <button class="close-btn" style="padding:3px 8px; font-size:10px; z-index:2" data-action="open-gacha-rates" data-testid="gacha-rates-btn">確率/天井</button>
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <div style="display:flex; justify-content:space-between; font-size:10px; color:#cbd5e1">
+          <div style="display:flex; justify-content:space-between; font-size:10px; color:#cbbdd9">
             <span>次Lvまで: ${nextReq ? `${sys.gacha.pullsInLevel}/${nextReq}回` : 'MAX'}</span>
-            <span>${pityRemain !== null ? `UR天井まで残 ${pityRemain}回` : 'UR天井: Lv13解禁'}</span>
+            <span>所持ボーナス常時有効</span>
           </div>
           <div class="gacha-pull-row">
             <button class="pull-btn" data-action="pull-gacha" data-count="1" data-testid="pull-1-btn" ${!canAffordGachaPull(this.state, banner, 1) ? 'disabled' : ''}>
@@ -1177,12 +1294,24 @@ export class GameApp {
         const prog = this.state.dungeons[d.id];
         const nextFloor = prog.clearedFloor + 1;
         const preview = getDungeonFloorReward(d.id, nextFloor, true);
-        const rewardText =
+        const themeClass =
           d.id === 'lamp_thief'
-            ? `🪔${preview.lamps} / ⛏️${preview.ore}`
+            ? 'theme-lamp'
             : d.id === 'lava_beast'
-              ? `💎${preview.gems} / 🎫各${preview.skillTickets}`
-              : `🪙${formatNumber(preview.gold)} / 🏺${preview.relicShards} / ⛏️${preview.ore}`;
+              ? 'theme-lava'
+              : 'theme-vault';
+        const emblemHtml =
+          d.id === 'lamp_thief'
+            ? `<img class="dungeon-emblem-img" src="${ASSET_MANIFEST.lamp_magic.src}" alt="ランプの盗賊" />`
+            : d.id === 'lava_beast'
+              ? `<img class="dungeon-emblem-img" src="${ASSET_MANIFEST.enemy_boss.src}" alt="溶岩巨獣" />`
+              : renderRelicSlotSvg('treasure', 28);
+        const rewardHtml =
+          d.id === 'lamp_thief'
+            ? `<span style="display:inline-flex;align-items:center;gap:4px">${renderCurrencySvg('lamp', 13)}${preview.lamps} / ${renderCurrencySvg('ore', 13)}${preview.ore}</span>`
+            : d.id === 'lava_beast'
+              ? `<span style="display:inline-flex;align-items:center;gap:4px">${renderCurrencySvg('gem', 13)}${preview.gems} / ${renderCurrencySvg('ticket', 13)}各${preview.skillTickets}</span>`
+              : `<span style="display:inline-flex;align-items:center;gap:4px">${renderCurrencySvg('gold', 13)}${formatNumber(preview.gold)} / ${renderCurrencySvg('shard', 13)}${preview.relicShards} / ${renderCurrencySvg('ore', 13)}${preview.ore}</span>`;
         const remainSec =
           prog.keys >= DUNGEON_MAX_KEYS
             ? 0
@@ -1190,19 +1319,22 @@ export class GameApp {
         const remainMin = Math.ceil(remainSec / 60);
 
         return `
-          <div class="dungeon-card" data-testid="dungeon-card-${d.id}">
+          <div class="dungeon-card ${themeClass}" data-testid="dungeon-card-${d.id}">
             <div class="dungeon-head">
-              <div>
-                <div class="dungeon-title">${d.icon} ${escapeHtml(d.name)}（クリア: Lv.${prog.clearedFloor}）</div>
-                <div style="font-size:10px; color:#94a3b8">${escapeHtml(d.description)}</div>
+              <div class="dungeon-head-left">
+                <div class="dungeon-emblem-box">${emblemHtml}</div>
+                <div style="min-width:0">
+                  <div class="dungeon-title">${escapeHtml(d.name)}（Lv.${prog.clearedFloor}）</div>
+                  <div style="font-size:10px; color:#e9d5ff">${escapeHtml(d.description)}</div>
+                </div>
               </div>
-              <span class="dungeon-key-pill">🔑 ${prog.keys}/${DUNGEON_MAX_KEYS}</span>
+              <span class="dungeon-key-pill">${renderCurrencySvg('key', 13)} ${prog.keys}/${DUNGEON_MAX_KEYS}</span>
             </div>
             <div class="stat-row">
               <span>次階層 Lv.${nextFloor} 初回報酬</span>
-              <span style="color:#fde68a">${rewardText}</span>
+              <span style="color:#fde68a">${rewardHtml}</span>
             </div>
-            <div style="font-size:10px; color:#94a3b8">
+            <div style="font-size:10px; color:#d8cbe8">
               ${prog.keys >= DUNGEON_MAX_KEYS ? '鍵満タン（敗北時は鍵消費なし）' : `次の鍵回復まで約 ${remainMin}分（ボス5体撃破でも+1）`}
             </div>
             <div class="dungeon-actions">
@@ -1213,7 +1345,7 @@ export class GameApp {
                 data-dungeon="${d.id}"
                 data-testid="challenge-${d.id}"
                 ${prog.keys <= 0 ? 'disabled' : ''}
-              >⚔️ 挑戦 Lv.${nextFloor}</button>
+              >${renderActionSvg('sword', 12)} 挑戦 Lv.${nextFloor}</button>
               <button
                 class="btn btn-sell"
                 style="padding:7px 4px; font-size:11px"
@@ -1222,7 +1354,7 @@ export class GameApp {
                 data-times="1"
                 data-testid="sweep-1-${d.id}"
                 ${prog.clearedFloor <= 0 || prog.keys <= 0 ? 'disabled' : ''}
-              >⚡ 掃討x1</button>
+              >掃討x1</button>
               <button
                 class="btn btn-good"
                 style="padding:7px 4px; font-size:11px"
@@ -1231,22 +1363,22 @@ export class GameApp {
                 data-times="${prog.keys}"
                 data-testid="sweep-all-${d.id}"
                 ${prog.clearedFloor <= 0 || prog.keys <= 0 ? 'disabled' : ''}
-              >⚡ 全掃討</button>
+              >全掃討</button>
             </div>
           </div>
         `;
       }).join('');
 
-      main.innerHTML = `<div style="display:flex; flex-direction:column; gap:8px" data-testid="dungeons-panel">${cards}</div>`;
+      main.innerHTML = `<div style="display:flex; flex-direction:column; gap:7px" data-testid="dungeons-panel">${cards}</div>`;
       return;
     }
 
     if (this.activeTab === 'growth') {
       const subNav = `
         <div class="subtab-row cols-3" data-testid="growth-subtabs">
-          <button class="subtab-btn ${this.growthSubTab === 'jobs' ? 'active' : ''}" data-action="growth-subtab" data-subtab="jobs" data-testid="growth-jobs-btn">🌳 転職</button>
-          <button class="subtab-btn ${this.growthSubTab === 'relics' ? 'active' : ''}" data-action="growth-subtab" data-subtab="relics" data-testid="growth-relics-btn">🏺 遺物</button>
-          <button class="subtab-btn ${this.growthSubTab === 'research' ? 'active' : ''}" data-action="growth-subtab" data-subtab="research" data-testid="growth-research-btn">🔬 研究</button>
+          <button class="subtab-btn ${this.growthSubTab === 'jobs' ? 'active' : ''}" data-action="growth-subtab" data-subtab="jobs" data-testid="growth-jobs-btn">${renderActionSvg('crown', 14)} 転職</button>
+          <button class="subtab-btn ${this.growthSubTab === 'relics' ? 'active' : ''}" data-action="growth-subtab" data-subtab="relics" data-testid="growth-relics-btn">${renderRelicSlotSvg('treasure', 14)} 遺物</button>
+          <button class="subtab-btn ${this.growthSubTab === 'research' ? 'active' : ''}" data-action="growth-subtab" data-subtab="research" data-testid="growth-research-btn">${renderActionSvg('flask', 14)} 研究</button>
         </div>
       `;
 
@@ -1275,10 +1407,11 @@ export class GameApp {
           const isCurrent = this.state.jobId === id;
           const evolvable = canEvolveTo(this.state, id);
           const parentName = j.parentId ? JOBS[j.parentId].name : '';
+          const branchAsset = ASSET_MANIFEST[getHeroAssetId(j.branch)];
           return `
             <div class="job-node ${isCurrent ? 'current' : ''} ${evolvable ? 'evolvable' : ''}" data-testid="job-node-${id}">
               <div class="job-node-head">
-                <span>${j.icon}</span>
+                <img src="${branchAsset.src}" alt="${escapeHtml(j.name)}" style="width:20px;height:20px;object-fit:contain" />
                 <span>${escapeHtml(j.name)}</span>
               </div>
               <div class="job-node-desc">${escapeHtml(j.passiveLabel)}</div>
@@ -1293,13 +1426,17 @@ export class GameApp {
           `;
         };
 
+        const curJobAsset = ASSET_MANIFEST[getHeroAssetId(currentJob.branch)];
         main.innerHTML = `
           ${subNav}
           <div class="job-current-card" data-testid="jobs-panel">
             <div class="job-current-head">
-              <div>
-                <div style="font-size:14px; font-weight:800">${currentJob.icon} ${escapeHtml(currentJob.name)} (Tier ${currentJob.tier})</div>
-                <div style="font-size:10px; color:#94a3b8">${escapeHtml(currentJob.summary)}</div>
+              <div style="display:flex; align-items:center; gap:8px">
+                <div class="dungeon-emblem-box"><img class="dungeon-emblem-img" src="${curJobAsset.src}" alt="${escapeHtml(currentJob.name)}" /></div>
+                <div>
+                  <div style="font-size:14px; font-weight:900; color:#fef3c7">${escapeHtml(currentJob.name)} (Tier ${currentJob.tier})</div>
+                  <div style="font-size:10px; color:#cbbdd9">${escapeHtml(currentJob.summary)}</div>
+                </div>
               </div>
               <button
                 class="btn btn-secondary"
@@ -1340,9 +1477,9 @@ export class GameApp {
           if (!rid || !RELIC_MAP[rid]) {
             return `
               <div class="relic-slot-box">
-                <span style="color:#64748b">${meta.label}</span>
-                <span style="font-size:16px">${meta.icon}</span>
-                <span style="color:#64748b; font-size:9px">未装着</span>
+                <span style="color:#a899bd">${meta.label}</span>
+                <span>${renderRelicSlotSvg(slot, 22)}</span>
+                <span style="color:#a899bd; font-size:9px">未装着</span>
               </div>
             `;
           }
@@ -1350,8 +1487,8 @@ export class GameApp {
           const lv = this.state.relics.levels[rid] ?? 1;
           return `
             <div class="relic-slot-box filled">
-              <span style="color:#fde68a">${meta.label} Lv.${lv}</span>
-              <span style="font-size:17px">${def.icon}</span>
+              <span style="color:#fde68a; font-weight:800">${meta.label} Lv.${lv}</span>
+              <span>${renderRelicSlotSvg(slot, 22)}</span>
               <span style="font-size:9px; white-space:nowrap">${escapeHtml(def.name)}</span>
             </div>
           `;
@@ -1369,19 +1506,19 @@ export class GameApp {
           return `
             <div class="relic-row-card ${isEq ? 'equipped' : ''}" data-testid="relic-${def.id}">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px">
-                <span style="font-size:12px; font-weight:800">${def.icon} [${slotLabel}] ${escapeHtml(def.name)} ${lv > 0 ? `Lv.${lv}/${RELIC_MAX_LEVEL}` : '(未解放)'}</span>
+                <span style="font-size:12px; font-weight:800; display:inline-flex; align-items:center; gap:5px">${renderRelicSlotSvg(def.slot, 18)} [${slotLabel}] ${escapeHtml(def.name)} ${lv > 0 ? `Lv.${lv}/${RELIC_MAX_LEVEL}` : '(未解放)'}</span>
                 <span style="font-size:10px; color:#93c5fd">所持: ${statName}+${def.ownedStatBasePct}%~</span>
               </div>
               <div style="font-size:10px; color:#fde68a">装着効果: ${escapeHtml(def.equipEffectLabel)}</div>
               <div class="action-row">
                 <button
                   class="btn ${canPay ? 'btn-good' : 'btn-secondary'}"
-                  style="padding:6px 4px; font-size:11px"
+                  style="padding:6px 4px; font-size:11px; display:inline-flex; align-items:center; justify-content:center; gap:3px"
                   data-action="unlock-upgrade-relic"
                   data-relic="${def.id}"
                   data-testid="relic-upgrade-${def.id}"
                   ${!canPay ? 'disabled' : ''}
-                >${cost === null ? 'MAX' : `${lv === 0 ? '解放' : '強化'} (🏺${cost})`}</button>
+                >${cost === null ? 'MAX' : `${lv === 0 ? '解放' : '強化'} (${renderCurrencySvg('shard', 12)}${cost})`}</button>
                 <button
                   class="btn ${isEq ? 'btn-sell' : 'btn-primary'}"
                   style="padding:6px 4px; font-size:11px"
@@ -1399,8 +1536,8 @@ export class GameApp {
           ${subNav}
           <div class="panel-card" data-testid="relics-panel">
             <div style="display:flex; justify-content:space-between; align-items:center">
-              <h2 class="panel-title">🏺 遺物 6部位（所持効果: 攻+${bonus.ownedAtkPct}% / 体+${bonus.ownedHpPct}%）</h2>
-              <span class="dungeon-key-pill" data-testid="relic-shards-badge">🏺 欠片 ${formatNumber(this.state.relics.shards)}</span>
+              <h2 class="panel-title">遺物 6部位（所持効果: 攻+${bonus.ownedAtkPct}% / 体+${bonus.ownedHpPct}%）</h2>
+              <span class="dungeon-key-pill" data-testid="relic-shards-badge">${renderCurrencySvg('shard', 13)} 欠片 ${formatNumber(this.state.relics.shards)}</span>
             </div>
             <div class="relic-slots-grid">${slotBoxes}</div>
             <div class="relic-list">${relicList}</div>
@@ -1413,17 +1550,21 @@ export class GameApp {
       const resFx = calcResearchBonuses(this.state.research);
       const researchCards = RESEARCH_NODES.map((node) => {
         const lv = this.state.research.levels[node.id] ?? 0;
+        const lvPct = Math.min(100, Math.round((lv / node.maxLevel) * 100));
         const cost = getResearchUpgradeCost(node.id, lv);
         const canAfford =
           cost !== null && this.state.gold >= cost.gold && this.state.research.ore >= cost.ore;
 
         return `
           <div class="research-card ${canAfford ? 'affordable' : ''}" data-testid="research-${node.id}">
-            <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; font-weight:800">
-              <span>${node.icon} ${escapeHtml(node.name)}</span>
-              <span style="color:#93c5fd">Lv.${lv}/${node.maxLevel}</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; font-weight:800; gap:4px">
+              <span style="display:inline-flex; align-items:center; gap:4px">${renderResearchSvg(node.id, 16)} ${escapeHtml(node.name)}</span>
+              <span style="color:#93c5fd; white-space:nowrap">Lv.${lv}/${node.maxLevel}</span>
             </div>
-            <div style="color:#cbd5e1; line-height:1.25">${escapeHtml(node.effectSummary)}</div>
+            <div class="research-progress-track">
+              <div class="research-progress-fill" style="width:${lvPct}%"></div>
+            </div>
+            <div style="color:#cbbdd9; line-height:1.25">${escapeHtml(node.effectSummary)}</div>
             <div style="color:#fde68a; font-weight:700">
               現在効果: ${(lv * node.perLevelPct).toFixed(node.perLevelPct < 1 ? 1 : 0)}%
             </div>
@@ -1434,7 +1575,7 @@ export class GameApp {
               data-node="${node.id}"
               data-testid="research-up-${node.id}"
               ${!canAfford ? 'disabled' : ''}
-            >${cost === null ? 'MAX' : `研究 (🪙${formatNumber(cost.gold)} / ⛏️${cost.ore})`}</button>
+            >${cost === null ? 'MAX' : `研究 (${formatNumber(cost.gold)}G / 鉱石${cost.ore})`}</button>
           </div>
         `;
       }).join('');
@@ -1443,8 +1584,8 @@ export class GameApp {
         ${subNav}
         <div class="panel-card" data-testid="research-panel">
           <div style="display:flex; justify-content:space-between; align-items:center">
-            <h2 class="panel-title">🔬 研究ツリー（恒常インフレ）</h2>
-            <span class="dungeon-key-pill" data-testid="ore-badge">⛏️ 鉱石 ${formatNumber(this.state.research.ore)}</span>
+            <h2 class="panel-title">研究ツリー（恒常インフレ）</h2>
+            <span class="dungeon-key-pill" data-testid="ore-badge">${renderCurrencySvg('ore', 13)} 鉱石 ${formatNumber(this.state.research.ore)}</span>
           </div>
           <div class="stat-grid">
             <div class="stat-row"><span>ランプ割引</span><span class="diff-up">-${Math.round(resFx.lampDiscountRate * 100)}%</span></div>
@@ -1462,8 +1603,8 @@ export class GameApp {
     const isStats = this.detailSubTab === 'stats';
     const subNav = `
       <div class="subtab-row">
-        <button class="subtab-btn ${isStats ? 'active' : ''}" data-action="detail-subtab" data-subtab="stats" data-testid="detail-stats-btn">📊 能力・確率</button>
-        <button class="subtab-btn ${!isStats ? 'active' : ''}" data-action="detail-subtab" data-subtab="settings" data-testid="detail-settings-btn">⚙️ 設定・バックアップ</button>
+        <button class="subtab-btn ${isStats ? 'active' : ''}" data-action="detail-subtab" data-subtab="stats" data-testid="detail-stats-btn">${renderNavSvg('detail', 14)} 能力・確率</button>
+        <button class="subtab-btn ${!isStats ? 'active' : ''}" data-action="detail-subtab" data-subtab="settings" data-testid="detail-settings-btn">${renderActionSvg('gear', 14)} 設定・バックアップ</button>
       </div>
     `;
 
@@ -1526,7 +1667,7 @@ export class GameApp {
     main.innerHTML = `
       ${subNav}
       <div class="panel-card" data-testid="settings-panel">
-        <h2 class="panel-title">🔊 オーディオ ＆ システム（f-l v0.4.0）</h2>
+        <h2 class="panel-title">オーディオ ＆ システム（f-l v0.5.0）</h2>
         <label class="form-row">
           <span>オフライン合成効果音（WebAudio SE）</span>
           <input
@@ -1543,7 +1684,7 @@ export class GameApp {
       </div>
 
       <div class="panel-card" data-testid="backup-panel">
-        <h2 class="panel-title">💾 LiveContainer セーブJSONバックアップ ＆ 復元</h2>
+        <h2 class="panel-title">LiveContainer セーブJSONバックアップ ＆ 復元</h2>
         <div class="lamp-sub-note" style="text-align:left">
           IPA更新・機種変更時にセーブJSONをコピー保管し、貼り付けて安全に復元できます（不正JSONは自動拒否されます）。
         </div>
@@ -1576,12 +1717,12 @@ export class GameApp {
       hasAffordableRelicAction(this.state) ||
       hasAffordableResearch(this.state);
 
-    const tabs: { id: TabId; icon: string; label: string; badge?: boolean }[] = [
-      { id: 'equip', icon: '🪔', label: '装備' },
-      { id: 'gacha', icon: '✨', label: '技能仲間', badge: gachaAlert },
-      { id: 'dungeons', icon: '🏰', label: '試練', badge: dungeonAlert },
-      { id: 'growth', icon: '🌱', label: '育成', badge: growthAlert },
-      { id: 'detail', icon: '📊', label: '詳細' },
+    const tabs: { id: TabId; label: string; badge?: boolean }[] = [
+      { id: 'equip', label: '装備' },
+      { id: 'gacha', label: '技能仲間', badge: gachaAlert },
+      { id: 'dungeons', label: '試練', badge: dungeonAlert },
+      { id: 'growth', label: '育成', badge: growthAlert },
+      { id: 'detail', label: '詳細' },
     ];
 
     nav.innerHTML = tabs
@@ -1594,7 +1735,7 @@ export class GameApp {
         data-testid="nav-${t.id}"
       >
         ${t.badge ? '<span class="nav-dot"></span>' : ''}
-        <span>${t.icon}</span>
+        <span>${renderNavSvg(t.id, 19)}</span>
         <span>${t.label}</span>
       </button>
     `,
@@ -1602,16 +1743,32 @@ export class GameApp {
       .join('');
   }
 
-  private renderEquipBox(title: string, item: EquipmentItem | null): string {
+  private renderEquipBox(
+    title: string,
+    item: EquipmentItem | null,
+    diff?: { hpDiff: number; atkDiff: number; defDiff: number; aspdDiff: number },
+  ): string {
     if (!item) {
       return `
         <div class="equip-panel">
           <span class="equip-tag">${title}</span>
-          <span class="equip-name" style="color:#64748b">未装備</span>
+          <span class="equip-name" style="color:#a899bd">未装備</span>
         </div>
       `;
     }
     const rMeta = RARITY_META[item.rarity];
+    const isShimmer = rarityRank(item.rarity) >= 5;
+    const inlineBadge = (val: number, float = false) => {
+      if (!diff) return '';
+      if (float) {
+        if (val > 0.0005) return `<span class="equip-diff-badge up">▲+${val.toFixed(2)}</span>`;
+        if (val < -0.0005) return `<span class="equip-diff-badge down">▼${val.toFixed(2)}</span>`;
+        return '';
+      }
+      if (val > 0) return `<span class="equip-diff-badge up">▲+${formatNumber(val)}</span>`;
+      if (val < 0) return `<span class="equip-diff-badge down">▼-${formatNumber(Math.abs(val))}</span>`;
+      return '';
+    };
     const subHtml = item.subStats
       .map(
         (s) =>
@@ -1620,14 +1777,17 @@ export class GameApp {
       .join('');
 
     return `
-      <div class="equip-panel" style="border-color:${rMeta.color}">
+      <div class="equip-panel ${isShimmer ? 'shimmer-card' : ''}" style="border-color:${rMeta.color}; background:${rMeta.bgColor}">
         <span class="equip-tag">${title}</span>
-        <span class="equip-name" style="color:${rMeta.color}">[${rMeta.label}] ${escapeHtml(item.name)}</span>
+        <div class="compare-medallion" style="border-color:${rMeta.color}">
+          ${renderSlotSvg(item.slot, 26)}
+        </div>
+        <span class="equip-name" style="color:${rMeta.color}; text-align:center">[${rMeta.label}] ${escapeHtml(item.name)}</span>
         <div class="equip-line"><span>Lv / 戦力</span><span>Lv.${item.level} / ${formatNumber(item.power)}</span></div>
-        <div class="equip-line"><span>体力</span><span>${formatNumber(item.hp)}</span></div>
-        <div class="equip-line"><span>攻撃</span><span>${formatNumber(item.atk)}</span></div>
-        <div class="equip-line"><span>防御</span><span>${formatNumber(item.def)}</span></div>
-        <div class="equip-line"><span>攻速</span><span>+${item.aspd.toFixed(2)}</span></div>
+        <div class="equip-line"><span>体力</span><span class="equip-val-wrap"><span>${formatNumber(item.hp)}</span>${diff ? inlineBadge(diff.hpDiff) : ''}</span></div>
+        <div class="equip-line"><span>攻撃</span><span class="equip-val-wrap"><span>${formatNumber(item.atk)}</span>${diff ? inlineBadge(diff.atkDiff) : ''}</span></div>
+        <div class="equip-line"><span>防御</span><span class="equip-val-wrap"><span>${formatNumber(item.def)}</span>${diff ? inlineBadge(diff.defDiff) : ''}</span></div>
+        <div class="equip-line"><span>攻速</span><span class="equip-val-wrap"><span>+${item.aspd.toFixed(2)}</span>${diff ? inlineBadge(diff.aspdDiff, true) : ''}</span></div>
         ${subHtml}
       </div>
     `;
@@ -1645,7 +1805,7 @@ export class GameApp {
         <div class="modal-backdrop" data-testid="offline-modal">
           <div class="modal-box">
             <div class="modal-header">
-              <h3 class="modal-title">🎁 オフライン放置報酬</h3>
+              <h3 class="modal-title">${renderCurrencySvg('lamp', 18)} オフライン放置報酬</h3>
             </div>
             <div class="lamp-sub-note" style="text-align:left">離席時間: ${mins}分（最大24時間・研究倍率反映）</div>
             <div class="stat-grid">
@@ -1692,10 +1852,10 @@ export class GameApp {
             <div class="modal-backdrop" data-testid="collection-detail-modal">
               <div class="modal-box" style="border-color:${rMeta.color}">
                 <div class="modal-header">
-                  <h3 class="modal-title" style="color:${rMeta.color}">${def.icon} [${rMeta.label}] ${escapeHtml(def.name)}</h3>
+                  <h3 class="modal-title" style="color:${rMeta.color}">${renderSkillSvg(def.effectKind, 20)} [${rMeta.label}] ${escapeHtml(def.name)}</h3>
                   <button class="close-btn" data-action="close-modal">閉じる</button>
                 </div>
-                <div style="font-size:11px; color:#cbd5e1">${escapeHtml(def.description)}</div>
+                <div style="font-size:11px; color:#e2d7f0">${escapeHtml(def.description)}</div>
                 <div class="stat-grid">
                   <div class="stat-row"><span>状態</span><span>${owned ? `Lv.${owned.level}` : '未所持'}</span></div>
                   <div class="stat-row"><span>クールダウン</span><span>${def.cooldownSec}秒</span></div>
@@ -1725,15 +1885,21 @@ export class GameApp {
           const canUp = Boolean(owned && owned.shards >= reqShards);
           const ownedPct = (def.ownedHpPct * (1 + (lv - 1) * 0.25)).toFixed(1);
           const effRatio = (def.atkRatio * (1 + (lv - 1) * 0.14)).toFixed(2);
+          const palSrc = ASSET_MANIFEST[getCompanionAssetId(def.id)].src;
 
           modalRoot.innerHTML = `
             <div class="modal-backdrop" data-testid="collection-detail-modal">
               <div class="modal-box" style="border-color:${rMeta.color}">
                 <div class="modal-header">
-                  <h3 class="modal-title" style="color:${rMeta.color}">${def.icon} [${rMeta.label}] ${escapeHtml(def.name)}</h3>
+                  <h3 class="modal-title" style="color:${rMeta.color}">[${rMeta.label}] ${escapeHtml(def.name)}</h3>
                   <button class="close-btn" data-action="close-modal">閉じる</button>
                 </div>
-                <div class="job-passive-pill">編成固有パッシブ: ${escapeHtml(def.equipPassiveLabel)}</div>
+                <div style="display:flex; align-items:center; gap:10px">
+                  <div class="compare-medallion" style="margin:0; width:58px; height:58px; border-color:${rMeta.color}">
+                    <img class="detail-hero-sprite" src="${palSrc}" alt="${escapeHtml(def.name)}" />
+                  </div>
+                  <div class="job-passive-pill" style="flex:1">編成固有パッシブ: ${escapeHtml(def.equipPassiveLabel)}</div>
+                </div>
                 <div class="stat-grid">
                   <div class="stat-row"><span>状態</span><span>${owned ? `Lv.${owned.level}` : '未所持'}</span></div>
                   <div class="stat-row"><span>攻撃速度</span><span>${def.aspd.toFixed(2)}/s</span></div>
@@ -1766,7 +1932,7 @@ export class GameApp {
         <div class="modal-backdrop" data-testid="dungeon-result-modal">
           <div class="modal-box">
             <div class="modal-header">
-              <h3 class="modal-title">${d.icon} ${escapeHtml(d.name)} Lv.${rep.floor} ${rep.victory ? '勝利！' : '敗北...'}</h3>
+              <h3 class="modal-title">${renderNavSvg('dungeons', 18)} ${escapeHtml(d.name)} Lv.${rep.floor} ${rep.victory ? '勝利！' : '敗北...'}</h3>
             </div>
             <div class="stat-grid">
               <div class="stat-row"><span>戦闘時間</span><span>${rep.elapsedSec.toFixed(1)}秒</span></div>
@@ -1796,7 +1962,7 @@ export class GameApp {
       return;
     }
 
-    // 4. ガチャ結果モーダル
+    // 4. ガチャ結果モーダル（レアリティ枠＋NEW!ゴールドリボン＋LR/UR虹色シマー）
     if (this.lastGachaSummary) {
       const sum = this.lastGachaSummary;
       const isSkill = sum.banner === 'skill';
@@ -1804,11 +1970,19 @@ export class GameApp {
         .map((rec) => {
           const def = isSkill ? SKILL_MAP[rec.id] : COMPANION_MAP[rec.id];
           const rMeta = RARITY_META[rec.rarity];
+          const rank = rarityRank(rec.rarity);
+          const isUltra = rank >= 6;
+          const isShimmer = rank >= 4;
+          const visualHtml = isSkill
+            ? SKILL_MAP[rec.id]
+              ? renderSkillSvg(SKILL_MAP[rec.id]!.effectKind, 26)
+              : ''
+            : `<img class="coll-thumb-img" src="${ASSET_MANIFEST[getCompanionAssetId(rec.id)].src}" alt="${escapeHtml(def?.name ?? rec.id)}" />`;
           return `
-            <div class="coll-card" style="border-color:${rMeta.color}; background:${rMeta.bgColor}">
-              ${rec.triggeredPity ? '<span class="new-badge">天井</span>' : rec.isNew ? '<span class="new-badge">NEW</span>' : ''}
-              <span style="color:${rMeta.color}; font-weight:800">${rMeta.label}</span>
-              <span style="font-size:18px">${def?.icon ?? '✨'}</span>
+            <div class="coll-card ${isShimmer ? 'shimmer-card' : ''} ${isUltra ? 'shimmer-ur' : ''}" style="border-color:${rMeta.color}; background:${rMeta.bgColor}">
+              ${rec.triggeredPity ? '<span class="new-ribbon">天井!</span>' : rec.isNew ? '<span class="new-ribbon">NEW!</span>' : ''}
+              <span style="color:${rMeta.color}; font-weight:900">${rMeta.label}</span>
+              ${visualHtml}
               <span style="text-align:center; line-height:1.1">${escapeHtml(def?.name ?? rec.id)}</span>
             </div>
           `;
@@ -1819,7 +1993,7 @@ export class GameApp {
         <div class="modal-backdrop" data-testid="gacha-result-modal">
           <div class="modal-box">
             <div class="modal-header">
-              <h3 class="modal-title">${isSkill ? '✨ 技能召喚' : '🐾 仲間召喚'} 結果（${sum.records.length}回）</h3>
+              <h3 class="modal-title">${isSkill ? renderNavSvg('gacha', 18) : renderActionSvg('paw', 18)} ${isSkill ? '技能召喚' : '仲間召喚'} 結果（${sum.records.length}回）</h3>
             </div>
             ${sum.levelsGained > 0 ? `<div class="power-diff-banner diff-up">ガチャLv +${sum.levelsGained} アップ！</div>` : ''}
             <div class="pull-result-grid">${cards}</div>
@@ -1830,7 +2004,7 @@ export class GameApp {
       return;
     }
 
-    // 5. 新装備比較モーダル（SR以上レアリティ発光＆バナー演出付き）
+    // 5. 新装備比較モーダル（金属調エンブレムメダリオン＆行内差分バッジ＆SR以上光条演出）
     if (this.state.pendingEquipment) {
       const pending = this.state.pendingEquipment;
       const current = this.state.equipped[pending.slot] ?? null;
@@ -1851,20 +2025,14 @@ export class GameApp {
                 : ''
             }
             <div class="modal-header">
-              <h3 class="modal-title">${SLOT_META[pending.slot].icon} 新装備を獲得！</h3>
+              <h3 class="modal-title">${renderSlotSvg(pending.slot, 20)} 新装備を獲得！</h3>
             </div>
             <div class="power-diff-banner" data-testid="power-diff">
               戦力変化: ${formatDiff(cmp.powerDiff)}
             </div>
             <div class="compare-cols">
               ${this.renderEquipBox('現在の装備', current)}
-              ${this.renderEquipBox('新しい装備', pending)}
-            </div>
-            <div class="stat-grid">
-              <div class="stat-row"><span>HP差分</span><span>${formatDiff(cmp.hpDiff)}</span></div>
-              <div class="stat-row"><span>攻撃差分</span><span>${formatDiff(cmp.atkDiff)}</span></div>
-              <div class="stat-row"><span>防御差分</span><span>${formatDiff(cmp.defDiff)}</span></div>
-              <div class="stat-row"><span>攻速差分</span><span>${formatFloatDiff(cmp.aspdDiff)}</span></div>
+              ${this.renderEquipBox('新しい装備', pending, cmp)}
             </div>
             <div class="action-row">
               <button class="btn btn-sell" data-action="sell-pending" data-testid="sell-btn">
@@ -2050,7 +2218,7 @@ export class GameApp {
         <div class="modal-backdrop" data-testid="lamp-modal">
           <div class="modal-box">
             <div class="modal-header">
-              <h3 class="modal-title">🪔 ランプ強化（Lv.${this.state.lampLevel} / ${MAX_LAMP_LEVEL}）</h3>
+              <h3 class="modal-title">${renderCurrencySvg('lamp', 18)} ランプ強化（Lv.${this.state.lampLevel} / ${MAX_LAMP_LEVEL}）</h3>
               <button class="close-btn" data-action="close-modal">閉じる</button>
             </div>
             <div class="lamp-sub-note" style="text-align:left">
@@ -2082,7 +2250,7 @@ export class GameApp {
         <div class="modal-backdrop" data-testid="inspect-modal">
           <div class="modal-box">
             <div class="modal-header">
-              <h3 class="modal-title">${SLOT_META[item.slot].icon} 装備詳細</h3>
+              <h3 class="modal-title">${renderSlotSvg(item.slot, 20)} 装備詳細</h3>
               <button class="close-btn" data-action="close-modal">閉じる</button>
             </div>
             ${this.renderEquipBox('装備中', item)}

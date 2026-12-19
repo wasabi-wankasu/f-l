@@ -27,8 +27,8 @@ targets:
         CFBundleDisplayName: f-l
         CFBundleIdentifier: com.wasabiwankasu.flgame
         CFBundleName: FLGame
-        CFBundleShortVersionString: "0.4.0"
-        CFBundleVersion: "4"
+        CFBundleShortVersionString: "0.5.0"
+        CFBundleVersion: "5"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIStatusBarStyle: UIStatusBarStyleLightContent

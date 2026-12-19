@@ -38,6 +38,14 @@ test.describe('f-l iPhone縦画面 完全オフライン E2E 検証（全7画面
     await expect(page.getByTestId('active-skill-bar')).toBeVisible();
     await expect(page.getByTestId('mission-bar')).toBeVisible();
 
+    // オフラインWebPアート（ヒーローアバター・魔法のランプ）の読み込み完了を検証
+    const heroImg = page.getByTestId('hero-avatar-img');
+    const lampImg = page.getByTestId('lamp-hero-img');
+    await expect(heroImg).toBeVisible();
+    await expect(lampImg).toBeVisible();
+    await expect.poll(async () => heroImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+    await expect.poll(async () => lampImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+
     await page.waitForTimeout(900);
 
     const overflow = await page.evaluate(() => ({
@@ -49,11 +57,12 @@ test.describe('f-l iPhone縦画面 完全オフライン E2E 検証（全7画面
     // 1. メイン画面
     await page.screenshot({ path: path.join(SHOT_DIR, '01-main.png') });
 
-    // 2. 技能＆仲間タブ（15連ガチャ → カード詳細モーダル確認）
+    // 2. 技能＆仲間タブ（15連ガチャ → 結果モーダル撮影 → カード詳細モーダル → 仲間4スプライトオフライン検証）
     await page.getByTestId('nav-gacha').tap();
     await expect(page.getByTestId('gacha-panel')).toBeVisible();
     await page.getByTestId('pull-15-btn').tap();
     await expect(page.getByTestId('gacha-result-modal')).toBeVisible();
+    await page.screenshot({ path: path.join(SHOT_DIR, '08-gacha-result.png') });
     await page.getByTestId('gacha-result-ok-btn').tap();
     await expect(page.getByTestId('gacha-result-modal')).toBeHidden();
 
@@ -64,9 +73,19 @@ test.describe('f-l iPhone縦画面 完全オフライン E2E 検証（全7画面
     await expect(page.getByTestId('collection-detail-modal')).toBeHidden();
     await page.screenshot({ path: path.join(SHOT_DIR, '02-gacha-skills.png') });
 
-    // 3. 試練ダンジョンタブ
+    // 仲間サブタブで新規チビスプライト4系統（chick/fox/bear/dragon）のオフライン読込を検証
+    await page.getByTestId('subtab-companion').tap();
+    for (const id of ['banner-pal-chick', 'banner-pal-fox', 'banner-pal-bear', 'banner-pal-dragon']) {
+      const img = page.getByTestId(id);
+      await expect(img).toBeVisible();
+      await expect.poll(async () => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+    }
+
+    // 3. 試練ダンジョンタブ（タブ切替時 scrollTop === 0 を保証）
     await page.getByTestId('nav-dungeons').tap();
     await expect(page.getByTestId('dungeons-panel')).toBeVisible();
+    const dungeonScroll = await page.locator('#main-content').evaluate((el) => el.scrollTop);
+    expect(dungeonScroll).toBe(0);
     await page.getByTestId('challenge-ancient_vault').tap();
     await expect(page.getByTestId('dungeon-result-modal')).toBeVisible();
     await page.getByTestId('dungeon-result-ok-btn').tap();
