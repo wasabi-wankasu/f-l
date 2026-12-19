@@ -1,11 +1,25 @@
-# f-l v0.1.0 タスクリスト
+# f-l 開発タスクリスト（v0.4.0 完走）
 
-- [x] プロジェクト初期化・本家準拠確率データ（`lampTable.ts` / `gachaTable.ts` / `rarities.ts`）作成
-- [x] 純粋コアロジック実装（`prng.ts`, `types.ts`, `equipment.ts`, `combat.ts`, `save.ts`, `engine.ts`）
-- [x] アセット抽象化マニフェスト（`src/assets/manifest.ts`）＆ ネイティブセーブブリッジ（`src/bridge/storage.ts`）実装
-- [x] iPhone縦画面UI ＆ Canvas常時オートバトル描画（`src/ui/`）実装
-- [x] Vitest 単体＆シミュレーションテスト、Playwright iPhone仮想画面E2E＆オフライン遮断テスト実装
-- [x] `scripts/verify-all.sh` 全通過確認
-- [x] 独立レビューAI（`fl-reviewer`）によるコード＆スクショ監査と指摘反映
-- [x] Swift + `WKWebView` + `XcodeGen` ラッパー（`ios/`）＆ 手動専用 `.github/workflows/build-ipa.yml` 構築
-- [x] GitHub へプッシュ ＆ 自律開発スキル `f-l` 保存
+## Round 1〜Round 4（ユーザー代理ディレクター `fl-director` 承認済み：93 / 91 / 92点）
+- [x] **v0.1.0 土台**: 本家ランプ Lv1〜35 確率・売却テーブル、10部位装備比較、常時オートバトル、ネイティブセーブ、手動専用IPAワークフロー
+- [x] **Round 1 → v0.2.0**:
+  - [x] オートランプ開封（レアリティ / 戦力UP / 狙いサブOP 停止条件＆自動売却ログ）
+  - [x] 本家準拠 ランプ属性除外フィルター（Lv12 / Lv20 / Lv26 で1枠ずつ解放）
+  - [x] ジョブ進化ツリー（Tier0〜Tier3 全16職・固有パッシブ戦闘反映・転職リセット）
+  - [x] 1行メインミッションバー（序盤段階導線 → 無限リピート循環）
+  - [x] 多層背景Canvas・ジョブ系統別エフェクト・HPバー足元分離による文字被り解消
+- [x] **Round 2 → v0.3.0**:
+  - [x] リピート `clear_stage` 任務の動くゴールポストバグ修正
+  - [x] 本家確率（Lv1〜15 / Lv1〜25 ＆ UR天井）準拠の技能5枠＆仲間5枠ガチャ・一括強化・所持効果・最強自動編成
+  - [x] 技能5枠（CT進行・AUTO/手動・`skillCrit`）＆ 仲間5枠（独立攻撃・`palCrit`・Canvas共闘描画）完全統合
+  - [x] 5枠アクティブスキルバー実装
+  - [x] 試練ダンジョン3種（ランプの盗賊・溶岩巨獣・古代秘宝）＆ 決定論的30秒戦闘・掃討・鍵自動回復
+- [x] **Round 3 → v0.4.0**:
+  - [x] 遺物 6部位・12種（所持効果＆装着固有効果：ボス特効・会心/連撃/反撃/技能/仲間倍率・金貨UP）
+  - [x] 研究ツリー 8項目（ステ強化・ランプ強化最大-20%割引・放置効率最大+50%・鍵回復最大-30%短縮）
+  - [x] 技能・仲間詳細インスペクトモーダル ＆ SR以上高レア装備ドロップ発光演出
+  - [x] 完全オフライン WebAudio API 合成SE（ミュート切替永続化）
+  - [x] LiveContainer向け セーブJSONバックアップ/復元（`validateSaveJson` 厳格検証付き・`SAVE_VERSION = 4`）
+
+## 次フェーズ（任意）
+- [ ] **v0.5.0**: AI画像生成（`generate_image` ＋ `scripts/process-assets.py`）によるオリジナルアート一括差し替え

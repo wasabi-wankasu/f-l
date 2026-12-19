@@ -1,18 +1,28 @@
+import { COMPANION_MAP } from '../data/companions';
+import { JOBS, type JobId } from '../data/jobs';
 import { getLampLevelEntry } from '../data/lampTable';
 import {
   EQUIPMENT_RARITY_ORDER,
   RARITY_META,
+  rarityRank,
   type EquipmentRarity,
 } from '../data/rarities';
+import { calcOwnedCompanionsHpPct, calcOwnedSkillsAtkPct } from './gacha';
 import type { PRNG } from './prng';
+import { calcRelicBonuses } from './relics';
+import { calcResearchBonuses } from './research';
 import {
   EQUIPMENT_SLOTS,
   SLOT_META,
   SUB_STAT_TYPES,
+  type CompanionSystemState,
   type EquipmentItem,
   type EquipmentSlot,
   type GameState,
   type PlayerStats,
+  type RelicsState,
+  type ResearchState,
+  type SkillSystemState,
   type SubStat,
   type SubStatType,
 } from './types';
@@ -46,6 +56,30 @@ const NAME_PREFIX: Record<EquipmentRarity, string> = {
   EX: '究極の',
   'EX+': '創世の',
 };
+
+export function getUnlockedFilterSlots(lampLevel: number): number {
+  const lv = Number.isFinite(lampLevel) ? Math.floor(lampLevel) : 1;
+  if (lv >= 26) return 3;
+  if (lv >= 20) return 2;
+  if (lv >= 12) return 1;
+  return 0;
+}
+
+export function getActiveExcludedSubStats(
+  lampLevel: number,
+  excludedSubStats: readonly SubStatType[],
+): SubStatType[] {
+  const maxSlots = getUnlockedFilterSlots(lampLevel);
+  if (maxSlots <= 0) return [];
+  const unique: SubStatType[] = [];
+  for (const s of excludedSubStats) {
+    if (SUB_STAT_TYPES.includes(s) && !unique.includes(s)) {
+      unique.push(s);
+      if (unique.length >= maxSlots) break;
+    }
+  }
+  return unique;
+}
 
 export function rollLampRarity(lampLevel: number, rng: PRNG): EquipmentRarity {
   const entry = getLampLevelEntry(lampLevel);
@@ -82,6 +116,7 @@ export function rollEquipment(
   playerLevel: number,
   rng: PRNG,
   idSeq: number,
+  excludedSubStats: readonly SubStatType[] = [],
 ): EquipmentItem {
   const rarity = rollLampRarity(lampLevel, rng);
   const slot = rng.pick(EQUIPMENT_SLOTS);
@@ -96,13 +131,20 @@ export function rollEquipment(
   const hp = Math.max(1, Math.round(48 * levelScale * meta.statMultiplier * w.hp * variance()));
   const atk = Math.max(1, Math.round(12 * levelScale * meta.statMultiplier * w.atk * variance()));
   const def = Math.max(1, Math.round(7 * levelScale * meta.statMultiplier * w.def * variance()));
-  const aspd = Number((w.aspd * (0.9 + Math.min(2.5, meta.statMultiplier * 0.12)) * variance()).toFixed(3));
+  const aspd = Number(
+    (w.aspd * (0.9 + Math.min(2.5, meta.statMultiplier * 0.12)) * variance()).toFixed(3),
+  );
+
+  const activeExcluded = new Set(getActiveExcludedSubStats(lampLevel, excludedSubStats));
+  const preferredPool: SubStatType[] = SUB_STAT_TYPES.filter((t) => !activeExcluded.has(t));
+  const fallbackPool: SubStatType[] = SUB_STAT_TYPES.filter((t) => activeExcluded.has(t));
 
   const subStats: SubStat[] = [];
-  const pool: SubStatType[] = [...SUB_STAT_TYPES];
-  for (let i = 0; i < meta.subStatCount && pool.length > 0; i++) {
-    const pickIdx = Math.floor(rng.next() * pool.length);
-    const statType = pool.splice(pickIdx, 1)[0] as SubStatType;
+  for (let i = 0; i < meta.subStatCount; i++) {
+    const activePool = preferredPool.length > 0 ? preferredPool : fallbackPool;
+    if (activePool.length === 0) break;
+    const pickIdx = Math.floor(rng.next() * activePool.length);
+    const statType = activePool.splice(pickIdx, 1)[0] as SubStatType;
     const rawVal = (1.5 + Math.log2(meta.statMultiplier + 1) * 2.1) * (0.85 + rng.next() * 0.35);
     subStats.push({
       type: statType,
@@ -124,6 +166,27 @@ export function rollEquipment(
     subStats,
     power,
   };
+}
+
+export function shouldStopAutoLamp(
+  state: Pick<GameState, 'autoLamp' | 'equipped'>,
+  candidate: EquipmentItem,
+): boolean {
+  const cfg = state.autoLamp;
+  if (rarityRank(candidate.rarity) >= rarityRank(cfg.minRarity)) {
+    return true;
+  }
+  const current = state.equipped[candidate.slot] ?? null;
+  if (cfg.stopOnPowerUp && candidate.power > (current?.power ?? 0)) {
+    return true;
+  }
+  if (
+    cfg.desiredSubStats.length > 0 &&
+    candidate.subStats.some((s) => cfg.desiredSubStats.includes(s.type))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export interface EquipmentComparison {
@@ -154,21 +217,38 @@ export function compareEquipment(
   };
 }
 
-export function calcPlayerStats(state: Pick<GameState, 'playerLevel' | 'equipped'>): PlayerStats {
+export function calcPlayerStats(
+  state: Pick<GameState, 'playerLevel' | 'equipped'> & {
+    jobId?: JobId;
+    skills?: SkillSystemState;
+    companions?: CompanionSystemState;
+    relics?: RelicsState;
+    research?: ResearchState;
+  },
+): PlayerStats {
   const lv = Math.max(1, Math.floor(state.playerLevel));
+  const job = JOBS[state.jobId ?? 'adventurer'] ?? JOBS.adventurer;
+  const fx = job.effects;
+
+  const relicFx = state.relics ? calcRelicBonuses(state.relics) : null;
+  const resFx = state.research ? calcResearchBonuses(state.research) : null;
+  const subFlat = resFx?.subStatFlatBonus ?? 0;
+
   let maxHp = Math.round(160 + (lv - 1) * 32);
   let atk = Math.round(24 + (lv - 1) * 6);
   let def = Math.round(8 + (lv - 1) * 3);
-  let aspd = 1.0;
+  let aspd = 1.0 + fx.aspdAdd;
 
-  let crit = 5;
-  let combo = 0;
-  let counter = 0;
-  let evasion = 0;
-  let stun = 0;
-  let lifesteal = 0;
-  let skillCrit = 0;
-  let palCrit = 0;
+  let crit = 5 + (fx.subStatBonus.crit ?? 0) + subFlat;
+  let combo = (fx.subStatBonus.combo ?? 0) + subFlat;
+  let counter = (fx.subStatBonus.counter ?? 0) + subFlat;
+  let evasion = fx.subStatBonus.evasion ?? 0;
+  let stun = fx.subStatBonus.stun ?? 0;
+  let lifesteal = fx.subStatBonus.lifesteal ?? 0;
+  let skillCrit = (fx.subStatBonus.skillCrit ?? 0) + subFlat;
+  let palCrit = (fx.subStatBonus.palCrit ?? 0) + subFlat;
+  let damageReduction = fx.damageReduction;
+  let skillCdReduction = 0;
 
   for (const slot of EQUIPMENT_SLOTS) {
     const item = state.equipped[slot];
@@ -207,8 +287,43 @@ export function calcPlayerStats(state: Pick<GameState, 'playerLevel' | 'equipped
     }
   }
 
-  // 安全クランプ（0除算や極端な値防止）
+  if (state.companions) {
+    for (const cid of state.companions.equippedIds) {
+      if (!cid || !state.companions.owned[cid]) continue;
+      const cdef = COMPANION_MAP[cid];
+      if (!cdef) continue;
+      if (cdef.equipAspdBonus) aspd += cdef.equipAspdBonus;
+      if (cdef.equipDamageReduction) damageReduction += cdef.equipDamageReduction;
+      if (cdef.equipSkillCdReduction) skillCdReduction += cdef.equipSkillCdReduction;
+      if (cdef.equipSubStatBonus) {
+        crit += cdef.equipSubStatBonus.crit ?? 0;
+        combo += cdef.equipSubStatBonus.combo ?? 0;
+        counter += cdef.equipSubStatBonus.counter ?? 0;
+        evasion += cdef.equipSubStatBonus.evasion ?? 0;
+        stun += cdef.equipSubStatBonus.stun ?? 0;
+        lifesteal += cdef.equipSubStatBonus.lifesteal ?? 0;
+        skillCrit += cdef.equipSubStatBonus.skillCrit ?? 0;
+        palCrit += cdef.equipSubStatBonus.palCrit ?? 0;
+      }
+    }
+  }
+
+  const ownedSkillAtkPct = state.skills ? calcOwnedSkillsAtkPct({ skills: state.skills }) : 0;
+  const ownedCompanionHpPct = state.companions
+    ? calcOwnedCompanionsHpPct({ companions: state.companions })
+    : 0;
+
+  const totalHpPct = ownedCompanionHpPct + (relicFx?.ownedHpPct ?? 0) + (resFx?.hpPct ?? 0);
+  const totalAtkPct = ownedSkillAtkPct + (relicFx?.ownedAtkPct ?? 0) + (resFx?.atkPct ?? 0);
+  const totalDefPct = (relicFx?.ownedDefPct ?? 0) + (resFx?.defPct ?? 0);
+
+  maxHp = Math.max(1, Math.round(maxHp * fx.hpMult * (1 + totalHpPct / 100)));
+  atk = Math.max(1, Math.round(atk * fx.atkMult * (1 + totalAtkPct / 100)));
+  def = Math.max(1, Math.round(def * fx.defMult * (1 + totalDefPct / 100)));
+
   aspd = Number(Math.max(0.4, Math.min(5.0, aspd)).toFixed(3));
+  damageReduction = Number(Math.max(0, Math.min(0.65, damageReduction)).toFixed(3));
+  skillCdReduction = Number(Math.max(0, Math.min(0.5, skillCdReduction)).toFixed(3));
   const cap = (v: number, max: number) => Number(Math.max(0, Math.min(max, v)).toFixed(1));
   crit = cap(crit, 95);
   combo = cap(combo, 90);
@@ -219,6 +334,18 @@ export function calcPlayerStats(state: Pick<GameState, 'playerLevel' | 'equipped
   skillCrit = cap(skillCrit, 95);
   palCrit = cap(palCrit, 95);
 
+  const critDmgMult = Number((1.85 + fx.critDmgBonus + (relicFx?.critDmgPct ?? 0) / 100).toFixed(2));
+  const comboDmgMult = Number((fx.comboDmgMult * (1 + (relicFx?.comboDmgPct ?? 0) / 100)).toFixed(2));
+  const counterDmgMult = Number(
+    (fx.counterDmgMult * (1 + (relicFx?.counterDmgPct ?? 0) / 100)).toFixed(2),
+  );
+  const skillDmgMult = Number((1 + (relicFx?.skillDmgPct ?? 0) / 100).toFixed(2));
+  const palDmgMult = Number((1 + (relicFx?.palDmgPct ?? 0) / 100).toFixed(2));
+  const bossDmgMult = Number((1 + (relicFx?.bossDmgPct ?? 0) / 100).toFixed(2));
+  const goldGainMult = Number(
+    (1 + (relicFx?.goldGainPct ?? 0) / 100 + (resFx?.goldBoostRate ?? 0)).toFixed(2),
+  );
+
   const power = Math.max(
     1,
     Math.round(
@@ -226,7 +353,12 @@ export function calcPlayerStats(state: Pick<GameState, 'playerLevel' | 'equipped
         atk * 4.0 +
         def * 2.2 +
         aspd * 320 +
-        (crit + combo + counter + evasion + stun + lifesteal + skillCrit + palCrit) * 18,
+        (crit + combo + counter + evasion + stun + lifesteal + skillCrit + palCrit) * 18 +
+        skillCdReduction * 600 +
+        damageReduction * 500 +
+        (bossDmgMult - 1) * 450 +
+        (skillDmgMult - 1) * 350 +
+        (palDmgMult - 1) * 350,
     ),
   );
 
@@ -244,6 +376,20 @@ export function calcPlayerStats(state: Pick<GameState, 'playerLevel' | 'equipped
     skillCrit,
     palCrit,
     power,
+    damageReduction,
+    critDmgMult,
+    comboDmgMult,
+    counterDmgMult,
+    skillDmgMult,
+    palDmgMult,
+    bossDmgMult,
+    goldGainMult,
+    burstEveryHits: fx.burstEveryHits,
+    burstAtkMult: fx.burstAtkMult,
+    stunDurationBonus: fx.stunDurationBonus,
+    skillCdReduction,
+    ownedSkillAtkPct,
+    ownedCompanionHpPct,
   };
 }
 

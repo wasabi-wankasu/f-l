@@ -1,4 +1,7 @@
-import type { EquipmentRarity } from '../data/rarities';
+import type { JobId } from '../data/jobs';
+import type { EquipmentRarity, GachaRarity } from '../data/rarities';
+import type { RelicSlot } from '../data/relics';
+import type { ResearchNodeId } from '../data/research';
 
 export type EquipmentSlot =
   | 'weapon'
@@ -72,7 +75,6 @@ export const SUB_STAT_LABELS: Record<SubStatType, string> = {
 
 export interface SubStat {
   type: SubStatType;
-  /** パーセント値 (例: 4.5 = 4.5%) */
   value: number;
 }
 
@@ -90,6 +92,106 @@ export interface EquipmentItem {
   power: number;
 }
 
+export interface AutoLampConfig {
+  enabled: boolean;
+  minRarity: EquipmentRarity;
+  stopOnPowerUp: boolean;
+  desiredSubStats: SubStatType[];
+}
+
+export interface LampAttributeFilter {
+  excludedSubStats: SubStatType[];
+}
+
+export interface AutoLampSessionStats {
+  soldCount: number;
+  goldGained: number;
+  expGained: number;
+  levelsGained: number;
+}
+
+export type MissionKind =
+  | 'open_lamps'
+  | 'equip_slots'
+  | 'clear_stage'
+  | 'lamp_level'
+  | 'kill_enemies'
+  | 'player_level'
+  | 'evolve_job'
+  | 'equip_changes';
+
+export interface MissionProgress {
+  currentIndex: number;
+  baselineValue: number;
+  completedTotal: number;
+}
+
+export interface OwnedEntry {
+  level: number;
+  shards: number;
+}
+
+export interface GachaProgressState {
+  level: number;
+  pullsInLevel: number;
+  totalPulls: number;
+  urPityCount: number;
+}
+
+export interface GachaPullRecord {
+  id: string;
+  rarity: GachaRarity;
+  isNew: boolean;
+  triggeredPity: boolean;
+}
+
+export interface SkillSystemState {
+  gacha: GachaProgressState;
+  tickets: number;
+  owned: Record<string, OwnedEntry>;
+  equippedIds: (string | null)[];
+  autoCast: boolean;
+}
+
+export interface CompanionSystemState {
+  gacha: GachaProgressState;
+  tickets: number;
+  owned: Record<string, OwnedEntry>;
+  equippedIds: (string | null)[];
+}
+
+export interface RelicsState {
+  shards: number;
+  /** 解放済み遺物ID -> Lv (1..20) */
+  levels: Record<string, number>;
+  /** 6部位の装着遺物ID */
+  equipped: Partial<Record<RelicSlot, string>>;
+}
+
+export interface ResearchState {
+  ore: number;
+  levels: Record<ResearchNodeId, number>;
+}
+
+export interface SettingsState {
+  sfxEnabled: boolean;
+}
+
+export type DungeonId = 'lamp_thief' | 'lava_beast' | 'ancient_vault';
+
+export interface DungeonProgress {
+  keys: number;
+  clearedFloor: number;
+  keyRegenRemainderSec: number;
+}
+
+export interface DungeonsState {
+  lamp_thief: DungeonProgress;
+  lava_beast: DungeonProgress;
+  ancient_vault: DungeonProgress;
+  bossDefeatsSinceKeyBonus: number;
+}
+
 export interface PlayerStats {
   maxHp: number;
   atk: number;
@@ -104,6 +206,20 @@ export interface PlayerStats {
   skillCrit: number;
   palCrit: number;
   power: number;
+  damageReduction: number;
+  critDmgMult: number;
+  comboDmgMult: number;
+  counterDmgMult: number;
+  skillDmgMult: number;
+  palDmgMult: number;
+  bossDmgMult: number;
+  goldGainMult: number;
+  burstEveryHits: number;
+  burstAtkMult: number;
+  stunDurationBonus: number;
+  skillCdReduction: number;
+  ownedSkillAtkPct: number;
+  ownedCompanionHpPct: number;
 }
 
 export interface EnemyUnit {
@@ -122,25 +238,54 @@ export interface DamageEvent {
   id: number;
   target: 'player' | 'enemy';
   amount: number;
-  kind: 'normal' | 'crit' | 'combo' | 'counter' | 'evade' | 'heal' | 'stun';
+  kind:
+    | 'normal'
+    | 'crit'
+    | 'combo'
+    | 'counter'
+    | 'burst'
+    | 'skill'
+    | 'skill_crit'
+    | 'pal'
+    | 'pal_crit'
+    | 'evade'
+    | 'heal'
+    | 'stun';
   ttl: number;
+  offsetX: number;
+}
+
+export interface ActiveSkillVisual {
+  effectKind: string;
+  icon: string;
+  ttl: number;
+  maxTtl: number;
 }
 
 export interface CombatState {
-  stage: number; // 1以上の連番 (1 = 1-1, 10 = 1-10, 11 = 2-1)
-  wave: number; // 1..3 (3の次がボス)
+  stage: number;
+  wave: number;
   isBossFight: boolean;
-  /** ボス敗北後、手動再挑戦待ちの雑魚周回モード */
   bossLoopFarming: boolean;
   playerHp: number;
   playerAttackTimer: number;
   playerStunTimer: number;
+  playerHitCounter: number;
+  skillCooldowns: number[];
+  companionTimers: number[];
+  companionFlashes: number[];
+  atkBuffPct: number;
+  atkBuffTimer: number;
+  aspdBuffPct: number;
+  aspdBuffTimer: number;
+  activeSkillVfx: ActiveSkillVisual | null;
   enemy: EnemyUnit;
   damageEvents: DamageEvent[];
   nextEventId: number;
   killsTotal: number;
   lastPlayerAttackFlash: number;
   lastEnemyAttackFlash: number;
+  lastBurstFlash: number;
 }
 
 export interface OfflineRewardSummary {
@@ -148,19 +293,32 @@ export interface OfflineRewardSummary {
   gold: number;
   lamps: number;
   exp: number;
+  ore: number;
+  dungeonKeysRestored: number;
 }
 
 export interface GameState {
   saveVersion: number;
   playerLevel: number;
   playerExp: number;
+  jobId: JobId;
   gold: number;
   gems: number;
   lamps: number;
   lampLevel: number;
   totalLampsOpened: number;
+  totalEquipsChanged: number;
   equipped: Partial<Record<EquipmentSlot, EquipmentItem>>;
   pendingEquipment: EquipmentItem | null;
+  autoLamp: AutoLampConfig;
+  lampFilter: LampAttributeFilter;
+  mission: MissionProgress;
+  skills: SkillSystemState;
+  companions: CompanionSystemState;
+  relics: RelicsState;
+  research: ResearchState;
+  settings: SettingsState;
+  dungeons: DungeonsState;
   combat: CombatState;
   lastSavedAt: number;
   lastOfflineReward: OfflineRewardSummary | null;
