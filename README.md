@@ -1,6 +1,6 @@
 # f-l
 
-LiveContainer（iOS）向けの完全オフライン放置RPG（キノコ伝説系システム）と、人間が介入せずに「実装 → 自動検証 → 独立レビューAI → 修正」を回す自律開発パイプライン。
+LiveContainer（iOS）向けの完全オフライン放置RPG（キノコ伝説系システム）と、人間が介入せずに「**ユーザー代理ディレクター（レビューAI）** が理想レベルに達するまで **コードAI** へ新機能追加・UI/UX・バランス改善の指示を最低3〜最大8往復出し続ける」自律開発パイプライン。
 
 ## 特徴
 - **100% オフライン動作**: 外部通信・CDN ゼロ。iOS 側は `WKWebView` + `WKURLSchemeHandler`（`flapp://local/`）と `Documents/save.json` 永続化で LiveContainer 完結。
