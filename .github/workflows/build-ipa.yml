@@ -1,0 +1,104 @@
+name: Build Unsigned IPA (Manual Only)
+
+# 自動ビルド禁止：ユーザーがスマホ/ブラウザから手動実行した時だけ macOS ランナーを起動する
+on:
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: "バージョン名 (空なら package.json のバージョン＋短縮SHAを使用)"
+        required: false
+        default: ""
+      create_release:
+        description: "GitHub Releases にも .ipa を公開する"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Build offline web bundle
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage web assets into iOS wrapper
+        run: |
+          rm -rf ios/Resources/web
+          mkdir -p ios/Resources/web
+          cp -R dist/. ios/Resources/web/
+
+      - name: Generate Xcode project via XcodeGen
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          cd ios
+          xcodebuild \
+            -project FLGame.xcodeproj \
+            -scheme FLGame \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned .ipa for LiveContainer
+        id: pack
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          RAW_LABEL="${{ inputs.version_label }}"
+          if [ -n "$RAW_LABEL" ]; then
+            LABEL="$RAW_LABEL"
+          else
+            LABEL="v${PKG_VER}-${SHORT_SHA}"
+          fi
+          SAFE_LABEL=$(echo "$LABEL" | tr -cd 'A-Za-z0-9._-')
+          IPA_NAME="f-l-${SAFE_LABEL}.ipa"
+
+          rm -rf build-ipa
+          mkdir -p build-ipa/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/FLGame.app build-ipa/Payload/FLGame.app
+          (cd build-ipa && zip -qry "../${IPA_NAME}" Payload)
+
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "label=${SAFE_LABEL}" >> "$GITHUB_OUTPUT"
+          ls -lh "${IPA_NAME}"
+
+      - name: Upload .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.ipa_name }}
+          path: ${{ steps.pack.outputs.ipa_name }}
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.create_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pack.outputs.label }}"
+          IPA="${{ steps.pack.outputs.ipa_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber
+          else
+            gh release create "$TAG" "$IPA" \
+              --title "f-l ${TAG}" \
+              --notes "LiveContainer 向け未署名オフライン .ipa ビルド（手動実行）"
+          fi
